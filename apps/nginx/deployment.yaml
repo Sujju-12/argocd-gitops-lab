@@ -1,20 +1,62 @@
+
 apiVersion: apps/v1
 kind: Deployment
+
 metadata:
   name: nginx
   namespace: default
+  labels:
+    app: nginx
+    environment: dev
+
 spec:
   replicas: 2
+
   selector:
     matchLabels:
       app: nginx
+
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+
   template:
     metadata:
       labels:
         app: nginx
+        environment: dev
+
     spec:
       containers:
         - name: nginx
           image: nginx:1.27
+          imagePullPolicy: IfNotPresent
+
           ports:
-            - containerPort: 80
+            - name: http
+              containerPort: 80
+              protocol: TCP
+
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
+
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 80
+            initialDelaySeconds: 5
+            periodSeconds: 10
+
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 80
+            initialDelaySeconds: 10
+            periodSeconds: 20
