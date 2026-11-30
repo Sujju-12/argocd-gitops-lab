@@ -91,3 +91,58 @@ pipeline {
         }
     }
 }
+        
+       stage('Update GitOps Manifest') {
+         steps {
+           withCredentials([
+             usernamePassword(
+                credentialsId: 'github-gitops-creds',
+                usernameVariable: 'GIT_USERNAME',
+                passwordVariable: 'GIT_TOKEN'
+             )
+         ]) {
+             sh '''
+                 set +x
+                 set -e
+
+                 git fetch origin main
+                 git checkout -B main origin/main
+
+                 sed -i -E \
+                   "s|(^[[:space:]]*image: ).*|\\1${DOCKER_IMAGE}:${IMAGE_TAG}|" \
+                   apps/nginx/deployment.yaml
+
+                 if git diff --quiet -- apps/nginx/deployment.yaml; then
+                    echo "Manifest already has this image tag."
+                    exit 0
+                 fi
+
+                 git config user.name "Jenkins CI"
+                 git config user.email "jenkins-ci@example.com"
+
+                 git add apps/nginx/deployment.yaml
+                 git commit -m "Update nginx image to ${IMAGE_TAG}"
+
+                 ASKPASS="$WORKSPACE/.git-askpass.sh"
+
+                 cat > "$ASKPASS" <<'EOF'
+#!/bin/sh
+case "$1" in
+    *Username*) printf '%s\\n' "$GIT_USERNAME" ;;
+    *Password*) printf '%s\\n' "$GIT_TOKEN" ;;
+esac
+EOF
+
+                chmod 700 "$ASKPASS"
+
+                export GIT_ASKPASS="$ASKPASS"
+                export GIT_TERMINAL_PROMPT=0
+
+                trap 'rm -f "$ASKPASS"' EXIT
+
+                git push origin HEAD:main
+            '''
+        }
+    }
+}
+
