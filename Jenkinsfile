@@ -19,12 +19,11 @@ pipeline {
                 sh '''
                     set -e
 
-                    echo "Validating application files..."
-
                     test -f app/index.html
                     test -f app/Dockerfile
+                    test -f apps/nginx/deployment.yaml
 
-                    echo "Application files verified successfully."
+                    echo "Application files verified."
                 '''
             }
         }
@@ -37,11 +36,10 @@ pipeline {
                         returnStdout: true
                     ).trim()
 
-                    echo "Building image: ${DOCKER_IMAGE}:${IMAGE_TAG}"
+                    echo "Building ${DOCKER_IMAGE}:${IMAGE_TAG}"
 
                     sh '''
                         set -e
-
                         docker build \
                           -t ${DOCKER_IMAGE}:${IMAGE_TAG} \
                           ./app
@@ -74,58 +72,41 @@ pipeline {
                 }
             }
         }
-    }
 
-    post {
-        success {
-            echo "Docker image pushed successfully!"
-            echo "Image: ${DOCKER_IMAGE}:${IMAGE_TAG}"
-        }
+        stage('Update GitOps Manifest') {
+            steps {
+                withCredentials([
+                    usernamePassword(
+                        credentialsId: 'github-gitops-creds',
+                        usernameVariable: 'GIT_USERNAME',
+                        passwordVariable: 'GIT_TOKEN'
+                    )
+                ]) {
+                    sh '''
+                        set +x
+                        set -e
 
-        failure {
-            echo "Pipeline failed. Check the stage logs."
-        }
+                        git fetch origin main
+                        git checkout -B main origin/main
 
-        always {
-            echo "Jenkins pipeline execution completed."
-        }
-    }
-}
-        
-       stage('Update GitOps Manifest') {
-         steps {
-           withCredentials([
-             usernamePassword(
-                credentialsId: 'github-gitops-creds',
-                usernameVariable: 'GIT_USERNAME',
-                passwordVariable: 'GIT_TOKEN'
-             )
-         ]) {
-             sh '''
-                 set +x
-                 set -e
+                        sed -i -E \
+                          "s|(^[[:space:]]*image: ).*|\\1${DOCKER_IMAGE}:${IMAGE_TAG}|" \
+                          apps/nginx/deployment.yaml
 
-                 git fetch origin main
-                 git checkout -B main origin/main
+                        if git diff --quiet -- apps/nginx/deployment.yaml; then
+                            echo "Manifest already has this image tag."
+                            exit 0
+                        fi
 
-                 sed -i -E \
-                   "s|(^[[:space:]]*image: ).*|\\1${DOCKER_IMAGE}:${IMAGE_TAG}|" \
-                   apps/nginx/deployment.yaml
+                        git config user.name "Jenkins CI"
+                        git config user.email "jenkins-ci@example.com"
 
-                 if git diff --quiet -- apps/nginx/deployment.yaml; then
-                    echo "Manifest already has this image tag."
-                    exit 0
-                 fi
+                        git add apps/nginx/deployment.yaml
+                        git commit -m "Update nginx image to ${IMAGE_TAG}"
 
-                 git config user.name "Jenkins CI"
-                 git config user.email "jenkins-ci@example.com"
+                        ASKPASS="$WORKSPACE/.git-askpass.sh"
 
-                 git add apps/nginx/deployment.yaml
-                 git commit -m "Update nginx image to ${IMAGE_TAG}"
-
-                 ASKPASS="$WORKSPACE/.git-askpass.sh"
-
-                 cat > "$ASKPASS" <<'EOF'
+                        cat > "$ASKPASS" <<'EOF'
 #!/bin/sh
 case "$1" in
     *Username*) printf '%s\\n' "$GIT_USERNAME" ;;
@@ -133,16 +114,34 @@ case "$1" in
 esac
 EOF
 
-                chmod 700 "$ASKPASS"
+                        chmod 700 "$ASKPASS"
 
-                export GIT_ASKPASS="$ASKPASS"
-                export GIT_TERMINAL_PROMPT=0
+                        export GIT_ASKPASS="$ASKPASS"
+                        export GIT_TERMINAL_PROMPT=0
 
-                trap 'rm -f "$ASKPASS"' EXIT
+                        trap 'rm -f "$ASKPASS"' EXIT
 
-                git push origin HEAD:main
-            '''
+                        git push origin HEAD:main
+
+                        echo "GitOps manifest pushed successfully."
+                    '''
+                }
+            }
+        }
+    }
+
+    post {
+        success {
+            echo "CI and GitOps pipeline completed successfully."
+            echo "Image: ${DOCKER_IMAGE}:${IMAGE_TAG}"
+        }
+
+        failure {
+            echo "Pipeline failed. Check Console Output."
+        }
+
+        always {
+            echo "Jenkins pipeline execution completed."
         }
     }
 }
-
