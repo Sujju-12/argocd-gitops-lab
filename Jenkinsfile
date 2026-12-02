@@ -1,9 +1,9 @@
-
 pipeline {
     agent any
 
     environment {
         DOCKER_IMAGE = 'srujan12/jenkins-gitops-app'
+        TRIVY_IMAGE = 'aquasec/trivy:0.77.0'
     }
 
     stages {
@@ -40,11 +40,34 @@ pipeline {
 
                     sh '''
                         set -e
+
                         docker build \
                           -t ${DOCKER_IMAGE}:${IMAGE_TAG} \
                           ./app
                     '''
                 }
+            }
+        }
+
+        stage('Trivy Security Scan') {
+            steps {
+                sh '''
+                    set -e
+
+                    echo "Starting Trivy vulnerability scan..."
+
+                    docker run --rm \
+                      -v /var/run/docker.sock:/var/run/docker.sock \
+                      -v "$HOME/.cache/trivy:/root/.cache/" \
+                      ${TRIVY_IMAGE} \
+                      image \
+                      --scanners vuln \
+                      --severity HIGH,CRITICAL \
+                      --exit-code 1 \
+                      ${DOCKER_IMAGE}:${IMAGE_TAG}
+
+                    echo "Trivy scan passed."
+                '''
             }
         }
 
