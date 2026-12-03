@@ -4,6 +4,8 @@ pipeline {
     environment {
         DOCKER_IMAGE = 'srujan12/jenkins-gitops-app'
         TRIVY_IMAGE = 'aquasec/trivy:0.77.0'
+
+        
     }
 
     stages {
@@ -11,6 +13,15 @@ pipeline {
         stage('Checkout') {
             steps {
                 checkout scm
+
+                script {
+                    env.IMAGE_TAG = sh(
+                        script: 'git rev-parse --short=7 HEAD',
+                        returnStdout: true
+                    ).trim()
+
+                    echo "Build Image Tag: ${IMAGE_TAG}"
+                }
             }
         }
 
@@ -28,24 +39,17 @@ pipeline {
             }
         }
 
-        stage('Build Docker Image') {
+      stage('Build Docker Image') {
             steps {
-                script {
-                    env.IMAGE_TAG = sh(
-                        script: 'git rev-parse --short=7 HEAD',
-                        returnStdout: true
-                    ).trim()
+                sh '''
+                    set -e
 
-                    echo "Building ${DOCKER_IMAGE}:${IMAGE_TAG}"
+                    echo "Building Docker image..."
 
-                    sh '''
-                        set -e
-
-                        docker build \
-                          -t ${DOCKER_IMAGE}:${IMAGE_TAG} \
-                          ./app
-                    '''
-                }
+                    docker build \
+                      -t ${DOCKER_IMAGE}:${IMAGE_TAG} \
+                      ./app
+                '''
             }
         }
 
@@ -54,19 +58,43 @@ pipeline {
                 sh '''
                     set -e
 
-                    echo "Starting Trivy vulnerability scan..."
+                    REPORT_FILE="trivy-report-${IMAGE_TAG}.json"
+
+                    echo "Scanning ${DOCKER_IMAGE}:${IMAGE_TAG}"
+                    echo "Generating report: ${REPORT_FILE}"
+
+                    set +e
 
                     docker run --rm \
                       -v /var/run/docker.sock:/var/run/docker.sock \
-                      -v "$HOME/.cache/trivy:/root/.cache/" \
                       ${TRIVY_IMAGE} \
                       image \
                       --scanners vuln \
                       --severity HIGH,CRITICAL \
+                      --format json \
+                      --output /dev/stdout \
                       --exit-code 1 \
-                      ${DOCKER_IMAGE}:${IMAGE_TAG}
+                      ${DOCKER_IMAGE}:${IMAGE_TAG} \
+                      > "$REPORT_FILE"
 
-                    echo "Trivy scan passed."
+                    SCAN_STATUS=$?
+
+                    set -e
+
+                    if [ ! -s "$REPORT_FILE" ]; then
+                        echo "Trivy report generation failed."
+                        exit 1
+                    fi
+
+                    echo "Trivy report generated: $REPORT_FILE"
+
+                    if [ "$SCAN_STATUS" -ne 0 ]; then
+                        echo "Security gate failed."
+                        echo "Docker Hub publishing blocked."
+                        exit "$SCAN_STATUS"
+                    fi
+
+                    echo "Trivy security scan passed."
                 '''
             }
         }
@@ -155,7 +183,7 @@ EOF
 
     post {
         success {
-            echo "CI and GitOps pipeline completed successfully."
+            echo "CI/CD pipeline completed successfully."
             echo "Image: ${DOCKER_IMAGE}:${IMAGE_TAG}"
         }
 
@@ -164,6 +192,12 @@ EOF
         }
 
         always {
+            archiveArtifacts(
+                artifacts: 'trivy-report-*.json',
+                allowEmptyArchive: true,
+                fingerprint: true
+            )
+
             echo "Jenkins pipeline execution completed."
         }
     }
