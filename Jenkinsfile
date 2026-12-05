@@ -7,6 +7,10 @@ pipeline {
 
         
     }
+options {
+    disableConcurrentBuilds()
+    timestamps()
+}
 
     stages {
 
@@ -69,6 +73,7 @@ pipeline {
                       -v /var/run/docker.sock:/var/run/docker.sock \
                       ${TRIVY_IMAGE} \
                       image \
+                      --timeout 10m \
                       --scanners vuln \
                       --severity HIGH,CRITICAL \
                       --format json \
