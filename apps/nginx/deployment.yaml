@@ -31,7 +31,7 @@ spec:
     spec:
       containers:
         - name: nginx
-          image: srujan12/jenkins-gitops-app:0e9348e
+          image: srujan12/jenkins-gitops-app:0eb1824
           imagePullPolicy: IfNotPresent
 
           ports:
