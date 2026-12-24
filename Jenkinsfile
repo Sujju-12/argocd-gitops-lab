@@ -4,6 +4,8 @@ pipeline {
     options {
         disableConcurrentBuilds()
         timestamps()
+        timeout(time: 30, unit: 'MINUTES')
+        buildDiscarder(logRotator(numToKeepStr: '20', artifactNumToKeepStr: '10'))
     }
 
     environment {
@@ -32,21 +34,70 @@ pipeline {
                         script: 'git rev-parse --short=7 HEAD',
                         returnStdout: true
                     ).trim()
-
-                    echo "Build Image Tag: ${env.IMAGE_TAG}"
+                    echo "Build image tag: ${env.IMAGE_TAG}"
                 }
             }
         }
 
-        stage('Validate Application') {
+        stage('Unit and Contract Tests') {
             when { expression { env.SKIP_PIPELINE != 'true' } }
             steps {
                 sh '''
                     set -eu
-                    test -f app/index.html
-                    test -f app/Dockerfile
-                    test -f apps/nginx/deployment.yaml
-                    echo "Application files verified."
+                    python3 --version
+                    python3 -m unittest discover -s tests -v
+                '''
+            }
+        }
+
+        stage('YAML and Kubernetes Manifest Validation') {
+            when { expression { env.SKIP_PIPELINE != 'true' } }
+            steps {
+                sh '''
+                    set -eu
+                    command -v yamllint >/dev/null 2>&1 || {
+                        echo "yamllint is required on the Jenkins agent."
+                        exit 1
+                    }
+                    yamllint -c .yamllint apps hello-service-application.yaml nginx-application.yaml
+                '''
+            }
+        }
+
+        stage('SonarQube Analysis') {
+            when { expression { env.SKIP_PIPELINE != 'true' } }
+            steps {
+                script {
+                    def scannerHome = tool 'sonar-scanner'
+                    withSonarQubeEnv('sonarqube') {
+                        sh """
+                            "${scannerHome}/bin/sonar-scanner" -Dsonar.projectVersion=${IMAGE_TAG}
+                        """
+                    }
+                }
+            }
+        }
+
+        stage('SonarQube Quality Gate') {
+            when { expression { env.SKIP_PIPELINE != 'true' } }
+            steps {
+                timeout(time: 5, unit: 'MINUTES') {
+                    waitForQualityGate abortPipeline: true
+                }
+            }
+        }
+
+        stage('Checkov Kubernetes Configuration Scan') {
+            when { expression { env.SKIP_PIPELINE != 'true' } }
+            steps {
+                sh '''
+                    set -eu
+                    command -v checkov >/dev/null 2>&1 || {
+                        echo "Checkov is required on the Jenkins agent."
+                        exit 1
+                    }
+                    checkov --directory apps --framework kubernetes \
+                      --output cli --output json --output-file-path console,checkov-report.json
                 '''
             }
         }
@@ -56,49 +107,56 @@ pipeline {
             steps {
                 sh '''
                     set -eu
-                    docker build -t "$DOCKER_IMAGE:$IMAGE_TAG" ./app
+                    docker build --pull -t "$DOCKER_IMAGE:$IMAGE_TAG" ./app
                 '''
             }
         }
 
-        stage('Trivy Security Scan') {
+        stage('Trivy Filesystem and Image Scan') {
             when { expression { env.SKIP_PIPELINE != 'true' } }
             steps {
                 sh '''
                     set -eu
-                    REPORT_FILE="trivy-report-$IMAGE_TAG.json"
-                    echo "Scanning $DOCKER_IMAGE:$IMAGE_TAG"
+                    mkdir -p reports
+
+                    docker run --rm \
+                      -v "$WORKSPACE:/work" -w /work \
+                      "$TRIVY_IMAGE" config \
+                      --severity HIGH,CRITICAL \
+                      --exit-code 1 \
+                      --format json \
+                      --output reports/trivy-config-report.json \
+                      apps
 
                     set +e
                     docker run --rm \
                       -v /var/run/docker.sock:/var/run/docker.sock \
+                      -v "$WORKSPACE:/work" -w /work \
                       "$TRIVY_IMAGE" image \
                       --timeout 10m \
                       --scanners vuln \
                       --severity HIGH,CRITICAL \
                       --format json \
-                      --output /dev/stdout \
+                      --output reports/trivy-image-report.json \
                       --exit-code 1 \
-                      "$DOCKER_IMAGE:$IMAGE_TAG" > "$REPORT_FILE"
+                      "$DOCKER_IMAGE:$IMAGE_TAG"
                     SCAN_STATUS=$?
                     set -e
 
-                    if [ ! -s "$REPORT_FILE" ]; then
-                        echo "Trivy report generation failed."
+                    test -s reports/trivy-image-report.json || {
+                        echo "Trivy image report was not generated."
                         exit 1
-                    fi
+                    }
 
                     if [ "$SCAN_STATUS" -ne 0 ]; then
-                        echo "Security gate failed; image publishing blocked."
+                        echo "Trivy image security gate failed; publishing is blocked."
                         exit "$SCAN_STATUS"
                     fi
-
-                    echo "Trivy security scan passed."
                 '''
             }
         }
 
-        stage('Push to Docker Hub') {
+        stage('Push Image') {
             when { expression { env.SKIP_PIPELINE != 'true' } }
             steps {
                 withCredentials([
@@ -133,7 +191,6 @@ pipeline {
                     sh '''
                         set +x
                         set -eu
-
                         git fetch origin main
                         git checkout -B main origin/main
 
@@ -155,17 +212,15 @@ pipeline {
                         cat > "$ASKPASS" <<'EOF'
 #!/bin/sh
 case "$1" in
-    *Username*) printf '%s\n' "$GIT_USERNAME" ;;
-    *Password*) printf '%s\n' "$GIT_TOKEN" ;;
+    *Username*) printf '%s\\n' "$GIT_USERNAME" ;;
+    *Password*) printf '%s\\n' "$GIT_TOKEN" ;;
 esac
 EOF
                         chmod 700 "$ASKPASS"
                         export GIT_ASKPASS="$ASKPASS"
                         export GIT_TERMINAL_PROMPT=0
                         trap 'rm -f "$ASKPASS"' EXIT
-
                         git push origin HEAD:main
-                        echo "GitOps manifest pushed successfully."
                     '''
                 }
             }
@@ -174,19 +229,18 @@ EOF
 
     post {
         success {
-            echo "CI/CD pipeline completed successfully."
-            echo "Image: ${env.DOCKER_IMAGE}:${env.IMAGE_TAG}"
+            echo "CI pipeline completed. Image: ${env.DOCKER_IMAGE}:${env.IMAGE_TAG}"
         }
         failure {
-            echo "Pipeline failed. Check Console Output."
+            echo 'Pipeline failed. Review the stage logs and archived reports.'
         }
         always {
             archiveArtifacts(
-                artifacts: 'trivy-report-*.json',
+                artifacts: 'reports/*.json,checkov-report.json',
                 allowEmptyArchive: true,
                 fingerprint: true
             )
-            echo "Jenkins pipeline execution completed."
+            echo 'Jenkins pipeline execution completed.'
         }
     }
 }
