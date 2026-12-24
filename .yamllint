@@ -1,0 +1,6 @@
+extends: relaxed
+rules:
+  line-length:
+    max: 140
+    level: warning
+  document-start: disable
