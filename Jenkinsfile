@@ -157,7 +157,12 @@ pipeline {
         }
 
         stage('Push Image') {
-            when { expression { env.SKIP_PIPELINE != 'true' } }
+            when {
+                expression {
+                    env.SKIP_PIPELINE != 'true' &&
+                    (env.BRANCH_NAME == 'main' || env.GIT_BRANCH == 'origin/main' || env.GIT_BRANCH == 'main')
+                }
+            }
             steps {
                 withCredentials([
                     usernamePassword(
@@ -179,7 +184,12 @@ pipeline {
         }
 
         stage('Update GitOps Manifest') {
-            when { expression { env.SKIP_PIPELINE != 'true' } }
+            when {
+                expression {
+                    env.SKIP_PIPELINE != 'true' &&
+                    (env.BRANCH_NAME == 'main' || env.GIT_BRANCH == 'origin/main' || env.GIT_BRANCH == 'main')
+                }
+            }
             steps {
                 withCredentials([
                     usernamePassword(
