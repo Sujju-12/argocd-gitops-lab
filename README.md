@@ -118,7 +118,7 @@ Do not put registry tokens or GitHub tokens in the Jenkinsfile. Use Jenkins Cred
 
 Configure a GitHub webhook to notify Jenkins on push events, using the Jenkins endpoint required by your installed GitHub integration plugin. Verify the webhook delivery and Jenkins job trigger in your own environment.
 
-**Loop consideration:** This pipeline pushes a commit back to the same repository. That push can trigger the Jenkins webhook again. Configure webhook filtering or a separate GitOps repository/job so manifest-only commits do not cause unnecessary image rebuilds. Do not assume the webhook automatically ignores Jenkins commits.
+**Loop protection:** This pipeline pushes a commit back to the same repository. The Jenkinsfile marks manifest updates with the commit prefix `chore(gitops): update nginx image` and skips the build stages when a webhook starts from one of those Jenkins-generated commits. Verify this behavior with your Jenkins GitHub webhook configuration. For stronger separation of duties, use a dedicated GitOps repository and a separate promotion job.
 
 ## Argo CD setup
 
