@@ -223,3 +223,30 @@ Be prepared to explain:
 7. How Kubernetes rolling updates, readiness and liveness probes work.
 8. How you would prevent Jenkins manifest commits from triggering unnecessary rebuilds.
 9. How you would harden the pipeline and cluster for production.
+
+
+## Enterprise CI hardening (Phase 1)
+
+The `feature/enterprise-ci-hardening` branch introduces the first set of CI controls:
+
+- Python standard-library contract tests validate the static site and Dockerfile.
+- YAML linting validates Kubernetes manifests and Argo CD Application definitions.
+- SonarQube analysis and a blocking quality-gate stage are included.
+- Checkov scans Kubernetes manifests for configuration and policy risks.
+- Trivy scans Kubernetes configuration and the built container image for HIGH and CRITICAL findings.
+- JSON scan reports are archived by Jenkins.
+- Pipeline execution has a timeout, build retention and concurrency control.
+
+### Jenkins setup required before running this branch
+
+Read [ci/README.md](ci/README.md) and configure the Jenkins agent and plugins first. In particular, the Jenkins global SonarQube server name must be `sonarqube`, the scanner tool name must be `sonar-scanner`, and the SonarQube webhook must target `/sonarqube-webhook/`.
+
+The Jenkins agent must have Python 3, yamllint, Checkov, Docker CLI and daemon access. The Docker daemon socket is privileged; use an isolated or ephemeral agent and do not run untrusted pull-request code on an agent with a shared host socket.
+
+### Security gate behavior
+
+The pipeline blocks image publishing when the configured SonarQube quality gate, Checkov scan, Trivy configuration scan, or Trivy image scan fails. HIGH and CRITICAL are the initial Trivy thresholds for this lab; a real organization should define risk-based severity thresholds, reviewed exceptions, owners and expiry dates.
+
+### Current scope and remaining work
+
+This phase still uses a Jenkins-generated commit to update the manifest in the same repository. The next GitOps maturity step is a separate configuration repository and pull-request-based environment promotion. This branch has not been executed on the user's Jenkins instance, so plugin names, tool installations, scanner output and policy findings must be verified in the target environment before treating the pipeline as operational.
